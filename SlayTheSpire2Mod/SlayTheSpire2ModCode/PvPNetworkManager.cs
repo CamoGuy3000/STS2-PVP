@@ -2,7 +2,7 @@
 using System.Linq;
 using HarmonyLib;
 using Steamworks;
-using Godot; // Added for the UI Blocker
+using Godot;
 using MegaCrit.Sts2.Core.Combat;
 
 namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
@@ -12,10 +12,10 @@ namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
     {
         public static CSteamID? OpponentSteamId;
 
-        // NEW LOCKSTEP VARIABLES
         public static int LocalPlayerRole = 1;
-        public static int IncomingDamageBuffer = 0;
+        public static List<PvPAction> IncomingActionQueue = new List<PvPAction>();
         public static bool OpponentTurnReady = false;
+        public static bool IsWaitingForOpponent = false;
         private static CanvasLayer _waitScreenOverlay;
 
         private static Callback<P2PSessionRequest_t> _p2pRequest;
@@ -50,72 +50,68 @@ namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
 
                 if (SteamNetworking.ReadP2PPacket(buffer, size, out bytesRead, out remoteId, 0))
                 {
-                    // JSON packets are much larger than 4 bytes, so we filter out 0-damage handshakes
                     if (remoteId == OpponentSteamId.Value && size > 4)
                     {
                         PvPPacket packet = PvPPacket.Deserialize(buffer);
 
-                        CombatState state = CombatManager.Instance.DebugOnlyGetState();
-                        var dummyNode = state?.Enemies.FirstOrDefault(e => e.Monster is PvPPlayerMonster);
-                        if (dummyNode == null) continue;
-
-                        IncomingDamageBuffer = packet.Damage;
+                        // Lock in the opponent's entire action queue!
+                        IncomingActionQueue = packet.Actions;
                         OpponentTurnReady = true;
 
-                        MainFile.Logger.Info($"[3] PvP UNPACKED: Opponent locked in {packet.Damage} damage.");
-
-                        // If P2 was stalled on Turn 1, free them!
-                        HideWaitScreen();
-
-                        // Force the UI to instantly draw the dagger
-                        ((PvPPlayerMonster)dummyNode.Monster).UpdateIntentInstantly();
+                        MainFile.Logger.Info($"[3] PvP UNPACKED: Opponent locked in {packet.Actions.Count} actions.");
                     }
                 }
             }
         }
 
-        public static void SendAttack(int damage)
+        public static void SendTurnData(List<PvPAction> actions)
         {
             if (!OpponentSteamId.HasValue) return;
 
-            PvPPacket payload = new PvPPacket { SenderRole = LocalPlayerRole, Damage = damage };
+            PvPPacket payload = new PvPPacket { SenderRole = LocalPlayerRole, Actions = actions };
             byte[] data = payload.Serialize();
 
             bool success = SteamNetworking.SendP2PPacket(OpponentSteamId.Value, data, (uint)data.Length, EP2PSend.k_EP2PSendReliable, 0);
-            if (success) MainFile.Logger.Info($"[1] PvP SENDING PACKET: Sent {damage} damage.");
+            if (success) MainFile.Logger.Info($"[1] PvP SENDING PACKET: Sent {actions.Count} actions.");
         }
 
         // --- GODOT UI BLOCKER ---
         public static void ShowWaitScreen()
         {
+            IsWaitingForOpponent = true; // Lock card playing
+
             if (_waitScreenOverlay != null) return;
 
-            _waitScreenOverlay = new CanvasLayer { Layer = 100 }; // Put it above all cards
+            _waitScreenOverlay = new CanvasLayer { Layer = 100 };
 
             ColorRect dimScreen = new ColorRect();
             dimScreen.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-            dimScreen.Color = new Color(0, 0, 0, 0.6f); // 60% transparent black
-            dimScreen.MouseFilter = Control.MouseFilterEnum.Stop; // EATS ALL CLICKS
+            dimScreen.Color = new Color(0, 0, 0, 0.6f);
+            dimScreen.MouseFilter = Control.MouseFilterEnum.Stop;
 
             Label waitText = new Label();
             waitText.Text = "Waiting for Opponent...";
             waitText.SetAnchorsPreset(Control.LayoutPreset.Center);
-            waitText.AddThemeFontSizeOverride("font_size", 48); // Make it big and readable
+            waitText.AddThemeFontSizeOverride("font_size", 48);
 
             dimScreen.AddChild(waitText);
             _waitScreenOverlay.AddChild(dimScreen);
 
             if (Engine.GetMainLoop() is SceneTree tree)
             {
-                tree.Root.CallDeferred(Node.MethodName.AddChild, _waitScreenOverlay);
+                // ADD SYNCHRONOUSLY: Fixes the Windows p_child null error
+                tree.Root.AddChild(_waitScreenOverlay);
             }
         }
 
         public static void HideWaitScreen()
         {
-            if (_waitScreenOverlay != null)
+            IsWaitingForOpponent = false; // Unlock card playing
+
+            // THREAD SAFE DELETION: Fixes the Mac/Metal hard lockup
+            if (_waitScreenOverlay != null && Godot.GodotObject.IsInstanceValid(_waitScreenOverlay))
             {
-                _waitScreenOverlay.QueueFree(); // Safely deletes the node
+                _waitScreenOverlay.CallDeferred(Godot.Node.MethodName.QueueFree);
                 _waitScreenOverlay = null;
             }
         }

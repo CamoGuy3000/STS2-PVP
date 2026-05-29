@@ -20,7 +20,7 @@ namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
             PvPNetworkManager.OpponentSteamId = new CSteamID(id);
 
             // Send a dummy 0-damage packet just to force Steam to open the P2P session!
-            PvPNetworkManager.SendAttack(0);
+            //PvPNetworkManager.SendAttack(0);
 
             return new CmdResult(success: true, $"Linked to opponent {id}!");
         }

@@ -1,12 +1,12 @@
-﻿using System.Text.Json;
+﻿using System.Collections.Generic;
+using System.Text.Json;
 
 namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
 {
     public class PvPPacket
     {
         public int SenderRole { get; set; }
-        public int Damage { get; set; }
-        // We will add Block and Debuff Dictionaries here in the next step!
+        public List<PvPAction> Actions { get; set; } = new List<PvPAction>();
 
         public byte[] Serialize()
         {

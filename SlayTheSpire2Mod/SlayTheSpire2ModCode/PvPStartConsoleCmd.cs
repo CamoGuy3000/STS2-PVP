@@ -27,10 +27,10 @@ namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
             MainFile.Logger.Info($"PvP: Starting match as Player {PvPNetworkManager.LocalPlayerRole}");
 
             // Show the Wait Screen instantly if you are Player 2
-            if (PvPNetworkManager.LocalPlayerRole == 2)
-            {
-                PvPNetworkManager.ShowWaitScreen();
-            }
+            //if (PvPNetworkManager.LocalPlayerRole == 2)
+            //{
+            //    PvPNetworkManager.ShowWaitScreen();
+            //}
 
             PvPEncounterHijackPatch.IsPvPSandbox = true;
             EncounterModel baseEncounter = ModelDb.Encounter<AxebotsNormal>().ToMutable();
