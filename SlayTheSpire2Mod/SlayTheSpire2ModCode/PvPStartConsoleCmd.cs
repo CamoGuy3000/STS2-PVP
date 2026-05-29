@@ -13,22 +13,29 @@ namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
     public class PvPStartConsoleCmd : AbstractConsoleCmd
     {
         public override string CmdName => "pvp_start";
-        public override string Args => "";
-        public override string Description => "Instantly loads the PvP sandbox room.";
+        public override string Args => "<player_role:int>"; // Require a role!
+        public override string Description => "Instantly loads the PvP sandbox. Use 1 for Player 1, 2 for Player 2.";
         public override bool IsNetworked => false;
 
         public override CmdResult Process(Player? issuingPlayer, string[] args)
         {
             if (!RunManager.Instance.IsInProgress) return new CmdResult(success: false, "Start a run first!");
+            if (args.Length == 0) return new CmdResult(success: false, "Provide a role! (1 or 2)");
 
-            // 1. Activate the Cuckoo Bird hijack
+            // Lock in the Role
+            PvPNetworkManager.LocalPlayerRole = int.Parse(args[0]);
+            MainFile.Logger.Info($"PvP: Starting match as Player {PvPNetworkManager.LocalPlayerRole}");
+
+            // Show the Wait Screen instantly if you are Player 2
+            if (PvPNetworkManager.LocalPlayerRole == 2)
+            {
+                PvPNetworkManager.ShowWaitScreen();
+            }
+
             PvPEncounterHijackPatch.IsPvPSandbox = true;
-
-            // 2. Load the legal Axebots room (which we will intercept)
             EncounterModel baseEncounter = ModelDb.Encounter<AxebotsNormal>().ToMutable();
             baseEncounter.DebugRandomizeRng();
             Task transitionTask = RunManager.Instance.EnterRoomDebug(RoomType.Monster, MapPointType.Unassigned, baseEncounter);
-
             return new CmdResult(transitionTask, success: true, "Jumped to PvP Sandbox!");
         }
     }

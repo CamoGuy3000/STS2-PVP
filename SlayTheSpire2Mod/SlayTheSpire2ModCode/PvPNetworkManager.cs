@@ -2,16 +2,22 @@
 using System.Linq;
 using HarmonyLib;
 using Steamworks;
+using Godot; // Added for the UI Blocker
 using MegaCrit.Sts2.Core.Combat;
 
 namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
 {
-    // Using your exact fix! We removed the '.Game' from the namespace.
     [HarmonyPatch("MegaCrit.Sts2.Core.Multiplayer.NetSingleplayerGameService", "Update")]
     public static class PvPNetworkManager
     {
         public static CSteamID? OpponentSteamId;
+
+        // NEW LOCKSTEP VARIABLES
+        public static int LocalPlayerRole = 1;
         public static int IncomingDamageBuffer = 0;
+        public static bool OpponentTurnReady = false;
+        private static CanvasLayer _waitScreenOverlay;
+
         private static Callback<P2PSessionRequest_t> _p2pRequest;
 
         public static void Initialize()
@@ -22,21 +28,17 @@ namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
 
         private static void OnP2PRequest(P2PSessionRequest_t request)
         {
-            MainFile.Logger.Info($"[?] P2P REQUEST: Received connection request from {request.m_steamIDRemote.m_SteamID}");
             if (OpponentSteamId.HasValue && request.m_steamIDRemote == OpponentSteamId.Value)
             {
                 SteamNetworking.AcceptP2PSessionWithUser(request.m_steamIDRemote);
-                MainFile.Logger.Info($"[SUCCESS] PvP: Accepted P2P session from {request.m_steamIDRemote.m_SteamID}");
+                MainFile.Logger.Info($"[SUCCESS] PvP: Accepted P2P session.");
             }
         }
 
         [HarmonyPostfix]
         public static void Postfix()
         {
-            // 1. Force Steam callbacks to process (Crucial for receiving OnP2PRequest)
             SteamAPI.RunCallbacks();
-
-            // 2. Read incoming packets
             if (!OpponentSteamId.HasValue) return;
 
             uint size;
@@ -48,20 +50,25 @@ namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
 
                 if (SteamNetworking.ReadP2PPacket(buffer, size, out bytesRead, out remoteId, 0))
                 {
-                    MainFile.Logger.Info($"[2] PvP RECEIVED PACKET: Got raw packet from {remoteId.m_SteamID}!");
-
-                    if (remoteId == OpponentSteamId.Value && size >= 4)
+                    // JSON packets are much larger than 4 bytes, so we filter out 0-damage handshakes
+                    if (remoteId == OpponentSteamId.Value && size > 4)
                     {
-                        int dmg = BitConverter.ToInt32(buffer, 0);
-                        IncomingDamageBuffer += dmg;
-                        MainFile.Logger.Info($"[3] PvP UNPACKED: Added {dmg} damage to buffer. Total Buffer: {IncomingDamageBuffer}");
+                        PvPPacket packet = PvPPacket.Deserialize(buffer);
 
                         CombatState state = CombatManager.Instance.DebugOnlyGetState();
                         var dummyNode = state?.Enemies.FirstOrDefault(e => e.Monster is PvPPlayerMonster);
-                        if (dummyNode != null)
-                        {
-                            ((PvPPlayerMonster)dummyNode.Monster).UpdateIntentInstantly();
-                        }
+                        if (dummyNode == null) continue;
+
+                        IncomingDamageBuffer = packet.Damage;
+                        OpponentTurnReady = true;
+
+                        MainFile.Logger.Info($"[3] PvP UNPACKED: Opponent locked in {packet.Damage} damage.");
+
+                        // If P2 was stalled on Turn 1, free them!
+                        HideWaitScreen();
+
+                        // Force the UI to instantly draw the dagger
+                        ((PvPPlayerMonster)dummyNode.Monster).UpdateIntentInstantly();
                     }
                 }
             }
@@ -71,18 +78,45 @@ namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
         {
             if (!OpponentSteamId.HasValue) return;
 
-            byte[] data = BitConverter.GetBytes(damage);
+            PvPPacket payload = new PvPPacket { SenderRole = LocalPlayerRole, Damage = damage };
+            byte[] data = payload.Serialize();
 
-            // Capture whether Steam actually accepted the packet for routing
             bool success = SteamNetworking.SendP2PPacket(OpponentSteamId.Value, data, (uint)data.Length, EP2PSend.k_EP2PSendReliable, 0);
+            if (success) MainFile.Logger.Info($"[1] PvP SENDING PACKET: Sent {damage} damage.");
+        }
 
-            if (success)
+        // --- GODOT UI BLOCKER ---
+        public static void ShowWaitScreen()
+        {
+            if (_waitScreenOverlay != null) return;
+
+            _waitScreenOverlay = new CanvasLayer { Layer = 100 }; // Put it above all cards
+
+            ColorRect dimScreen = new ColorRect();
+            dimScreen.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+            dimScreen.Color = new Color(0, 0, 0, 0.6f); // 60% transparent black
+            dimScreen.MouseFilter = Control.MouseFilterEnum.Stop; // EATS ALL CLICKS
+
+            Label waitText = new Label();
+            waitText.Text = "Waiting for Opponent...";
+            waitText.SetAnchorsPreset(Control.LayoutPreset.Center);
+            waitText.AddThemeFontSizeOverride("font_size", 48); // Make it big and readable
+
+            dimScreen.AddChild(waitText);
+            _waitScreenOverlay.AddChild(dimScreen);
+
+            if (Engine.GetMainLoop() is SceneTree tree)
             {
-                MainFile.Logger.Info($"[1] PvP SENDING PACKET: {damage} damage sent to {OpponentSteamId.Value.m_SteamID}");
+                tree.Root.CallDeferred(Node.MethodName.AddChild, _waitScreenOverlay);
             }
-            else
+        }
+
+        public static void HideWaitScreen()
+        {
+            if (_waitScreenOverlay != null)
             {
-                MainFile.Logger.Error($"[ERROR] PvP Steam rejected the packet to {OpponentSteamId.Value.m_SteamID}! Is your Steam set to Offline/Invisible?");
+                _waitScreenOverlay.QueueFree(); // Safely deletes the node
+                _waitScreenOverlay = null;
             }
         }
     }
