@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Linq;
+using System.Collections.Generic; // Added for List<>
 using HarmonyLib;
 using Steamworks;
 using Godot;
@@ -12,10 +13,18 @@ namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
     {
         public static CSteamID? OpponentSteamId;
 
+        public static bool HasReceivedHandshake = false;
+        public static string OpponentCharacterClass = "mawler";
+
         public static int LocalPlayerRole = 1;
         public static List<PvPAction> IncomingActionQueue = new List<PvPAction>();
         public static bool OpponentTurnReady = false;
         public static bool IsWaitingForOpponent = false;
+
+        // NEW: Declared the missing True State variables!
+        public static int IncomingTrueHp = 0;
+        public static int IncomingTrueMaxHp = 0;
+
         private static CanvasLayer _waitScreenOverlay;
 
         private static Callback<P2PSessionRequest_t> _p2pRequest;
@@ -54,25 +63,57 @@ namespace SlayTheSpire2Mod.SlayTheSpire2ModCode
                     {
                         PvPPacket packet = PvPPacket.Deserialize(buffer);
 
-                        // Lock in the opponent's entire action queue!
-                        IncomingActionQueue = packet.Actions;
-                        OpponentTurnReady = true;
-
-                        MainFile.Logger.Info($"[3] PvP UNPACKED: Opponent locked in {packet.Actions.Count} actions.");
+                        if (packet.PacketType == "HANDSHAKE")
+                        {
+                            MainFile.Logger.Info($"[PvP] Handshake received!");
+                            // 1. Save the opponent's character model path!
+                            OpponentCharacterClass = packet.CharacterModel.ToLowerInvariant();
+                            HasReceivedHandshake = true;
+                            MainFile.Logger.Info($"[PvP] Packet decoded. Opponent is playing: {OpponentCharacterClass}");
+                        }
+                        else if (packet.PacketType == "TURN_DATA")
+                        {
+                            IncomingTrueHp = packet.TrueHp;
+                            IncomingTrueMaxHp = packet.TrueMaxHp;
+                            IncomingActionQueue = packet.Actions;
+                            OpponentTurnReady = true;
+                            MainFile.Logger.Info($"[PvP] TURN DATA UNPACKED: {packet.Actions.Count} actions.");
+                        }
                     }
                 }
             }
         }
 
-        public static void SendTurnData(List<PvPAction> actions)
+        public static void SendHandshake(string myCharacterClass)
         {
             if (!OpponentSteamId.HasValue) return;
 
-            PvPPacket payload = new PvPPacket { SenderRole = LocalPlayerRole, Actions = actions };
-            byte[] data = payload.Serialize();
+            PvPPacket payload = new PvPPacket
+            {
+                PacketType = "HANDSHAKE",
+                SenderRole = LocalPlayerRole,
+                CharacterModel = myCharacterClass
+            };
 
-            bool success = SteamNetworking.SendP2PPacket(OpponentSteamId.Value, data, (uint)data.Length, EP2PSend.k_EP2PSendReliable, 0);
-            if (success) MainFile.Logger.Info($"[1] PvP SENDING PACKET: Sent {actions.Count} actions.");
+            byte[] data = payload.Serialize();
+            SteamNetworking.SendP2PPacket(OpponentSteamId.Value, data, (uint)data.Length, EP2PSend.k_EP2PSendReliable, 0);
+            MainFile.Logger.Info($"[PvP] Sent Handshake declaring character: {myCharacterClass}");
+        }
+
+        public static void SendTurnData(List<PvPAction> actions, int trueHp, int trueMaxHp)
+        {
+            if (!OpponentSteamId.HasValue) return;
+
+            PvPPacket payload = new PvPPacket
+            {
+                SenderRole = LocalPlayerRole,
+                Actions = actions,
+                TrueHp = trueHp,
+                TrueMaxHp = trueMaxHp
+            };
+
+            byte[] data = payload.Serialize();
+            SteamNetworking.SendP2PPacket(OpponentSteamId.Value, data, (uint)data.Length, EP2PSend.k_EP2PSendReliable, 0);
         }
 
         // --- GODOT UI BLOCKER ---
